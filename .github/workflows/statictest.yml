@@ -23,10 +23,10 @@ jobs:
       #     out-file-path: .tools
       #     token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Setup autotest binary
-        run: |
-          chmod -R +x $GITHUB_WORKSPACE/.tools/statictest
-          mv $GITHUB_WORKSPACE/.tools/statictest /usr/local/bin/statictest
+      # - name: Setup autotest binary
+      #   run: |
+      #     chmod -R +x $GITHUB_WORKSPACE/.tools/statictest
+      #     mv $GITHUB_WORKSPACE/.tools/statictest /usr/local/bin/statictest
 
       - name: Run statictest
         run: |
