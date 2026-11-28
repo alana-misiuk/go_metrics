@@ -37,20 +37,20 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v2
 
-      # - name: Download autotests binaries
-      #   uses: robinraju/release-downloader@v1.8
-      #   with:
-      #     repository: Yandex-Practicum/go-autotests
-      #     latest: true
-      #     fileName: "*"
-      #     out-file-path: .tools
-      #     token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download autotests binaries
+        uses: robinraju/release-downloader@v1.8
+        with:
+          repository: Yandex-Practicum/go-autotests
+          latest: true
+          fileName: "*"
+          out-file-path: .tools
+          token: ${{ secrets.GITHUB_TOKEN }}
 
-      # - name: Setup autotest binary
-      #   run: |
-      #     chmod -R +x $GITHUB_WORKSPACE/.tools
-      #     mv $GITHUB_WORKSPACE/.tools/metricstest_v2 /usr/local/bin/metricstest
-      #     mv $GITHUB_WORKSPACE/.tools/random /usr/local/bin/random
+      - name: Setup autotest binary
+        run: |
+          chmod -R +x $GITHUB_WORKSPACE/.tools
+          mv $GITHUB_WORKSPACE/.tools/metricstest_v2 /usr/local/bin/metricstest
+          mv $GITHUB_WORKSPACE/.tools/random /usr/local/bin/random
 
       - name: Setup go deps
         run: |
