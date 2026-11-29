@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"runtime"
 	"sync"
+	"time"
 )
 
 type AgentStats struct {
@@ -137,11 +138,27 @@ func SendMetrics(stats *AgentStats, cfg config.SenderConfig) {
 	stats.mu.Unlock()
 }
 
+var retryIntervals = []time.Duration{1 * time.Second, 3 * time.Second, 5 * time.Second}
+
 func postBatch(url string, metrics []models.Metrics) error {
 	if len(metrics) == 0 {
 		return nil
 	}
 
+	var lastErr error
+	for attempt := 0; attempt <= len(retryIntervals); attempt++ {
+		if attempt > 0 {
+			time.Sleep(retryIntervals[attempt-1])
+		}
+		lastErr = doPostBatch(url, metrics)
+		if lastErr == nil {
+			return nil
+		}
+	}
+	return lastErr
+}
+
+func doPostBatch(url string, metrics []models.Metrics) error {
 	data, err := json.Marshal(metrics)
 	if err != nil {
 		return err
