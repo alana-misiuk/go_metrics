@@ -19,6 +19,7 @@ import (
 type MetricsService interface {
 	Update(metricType, name, rawValue string) error
 	UpdateMetric(m models.Metrics) (models.Metrics, error)
+	UpdateBatch(metrics []models.Metrics) error
 	Get(metricType, name string) (models.Metrics, error)
 	GetAll() (gauges map[string]float64, counters map[string]int64)
 }
@@ -145,6 +146,24 @@ func (h *Handler) UpdateMetricJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.writeJSON(w, r, m)
+}
+
+func (h *Handler) UpdateBatchJSON(w http.ResponseWriter, r *http.Request) {
+	var metrics []models.Metrics
+	if err := json.NewDecoder(r.Body).Decode(&metrics); err != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return
+	}
+
+	if err := h.svc.UpdateBatch(metrics); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	if err := h.afterUpdate(); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 func (h *Handler) afterUpdate() error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	models "go_metrics/internal/model"
 )
 
 type PgStorage struct {
@@ -101,4 +102,47 @@ func (s *PgStorage) GetAllCounters() map[string]int64 {
 		}
 	}
 	return result
+}
+
+func (s *PgStorage) UpdateBatch(metrics []models.Metrics) error {
+	tx, err := s.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	gaugeStmt, err := tx.Prepare(
+		`INSERT INTO gauges (name, value) VALUES ($1, $2)
+		 ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`)
+	if err != nil {
+		return err
+	}
+	defer gaugeStmt.Close()
+
+	counterStmt, err := tx.Prepare(
+		`INSERT INTO counters (name, value) VALUES ($1, $2)
+		 ON CONFLICT (name) DO UPDATE SET value = counters.value + EXCLUDED.value`)
+	if err != nil {
+		return err
+	}
+	defer counterStmt.Close()
+
+	for _, m := range metrics {
+		switch m.MType {
+		case models.Gauge:
+			if m.Value != nil {
+				if _, err := gaugeStmt.Exec(m.ID, *m.Value); err != nil {
+					return err
+				}
+			}
+		case models.Counter:
+			if m.Delta != nil {
+				if _, err := counterStmt.Exec(m.ID, *m.Delta); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	return tx.Commit()
 }

@@ -35,15 +35,13 @@ func TestCollectMetrics_AllocNonZero(t *testing.T) {
 type fakeServer struct {
 	mu        sync.Mutex
 	status    int
-	metrics   []models.Metrics // все принятые метрики
-	received  []int64          // приращения PollCount
-	badReqs   []string         // запросы, не похожие на JSON-протокол
+	metrics   []models.Metrics
+	received  []int64
+	badReqs   []string
 	onCounter func()
 }
 
 func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	var m models.Metrics
-
 	body := r.Body
 	if r.Header.Get("Content-Encoding") == "gzip" {
 		gz, err := gzip.NewReader(r.Body)
@@ -59,9 +57,8 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method != http.MethodPost ||
-		r.URL.Path != "/update" ||
-		r.Header.Get("Content-Type") != "application/json" ||
-		json.NewDecoder(body).Decode(&m) != nil {
+		r.URL.Path != "/updates/" ||
+		r.Header.Get("Content-Type") != "application/json" {
 		f.mu.Lock()
 		f.badReqs = append(f.badReqs, r.Method+" "+r.URL.Path+" "+r.Header.Get("Content-Type"))
 		f.mu.Unlock()
@@ -69,17 +66,30 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isPollCount := m.ID == "PollCount" && m.MType == models.Counter && m.Delta != nil
+	var batch []models.Metrics
+	if err := json.NewDecoder(body).Decode(&batch); err != nil {
+		f.mu.Lock()
+		f.badReqs = append(f.badReqs, "bad json: "+err.Error())
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
 	f.mu.Lock()
-	f.metrics = append(f.metrics, m)
-	if isPollCount {
-		f.received = append(f.received, *m.Delta)
+	f.metrics = append(f.metrics, batch...)
+	for _, m := range batch {
+		if m.ID == "PollCount" && m.MType == models.Counter && m.Delta != nil {
+			f.received = append(f.received, *m.Delta)
+		}
 	}
 	f.mu.Unlock()
 
-	if isPollCount && f.onCounter != nil {
-		f.onCounter()
+	for _, m := range batch {
+		if m.ID == "PollCount" && m.MType == models.Counter && m.Delta != nil && f.onCounter != nil {
+			f.onCounter()
+		}
 	}
+
 	w.WriteHeader(f.status)
 }
 
@@ -184,7 +194,6 @@ func TestSendMetrics_KeepsCountWhenServerDown(t *testing.T) {
 func TestSendMetrics_KeepsPollsCollectedDuringSend(t *testing.T) {
 	stats := &AgentStats{}
 	f := &fakeServer{status: http.StatusOK}
-	// Опрос случается, пока агент ждёт ответа на отправку счётчика.
 	f.onCounter = func() { CollectMetrics(stats) }
 	cfg := startFakeServer(t, f)
 

@@ -23,6 +23,8 @@ type Storage interface {
 	UpdateCounter(name string, value int64) error
 	GetCounter(name string) (int64, error)
 	GetAllCounters() map[string]int64
+
+	UpdateBatch(metrics []models.Metrics) error
 }
 
 type MetricsService struct {
@@ -109,6 +111,27 @@ func (s *MetricsService) Get(metricType, name string) (models.Metrics, error) {
 
 func (s *MetricsService) GetAll() (gauges map[string]float64, counters map[string]int64) {
 	return s.storage.GetAllGauges(), s.storage.GetAllCounters()
+}
+
+func (s *MetricsService) UpdateBatch(metrics []models.Metrics) error {
+	for _, m := range metrics {
+		if m.ID == "" {
+			return ErrNameRequired
+		}
+		switch m.MType {
+		case models.Gauge:
+			if m.Value == nil {
+				return fmt.Errorf("%w: gauge %q has no value", ErrInvalidValue, m.ID)
+			}
+		case models.Counter:
+			if m.Delta == nil {
+				return fmt.Errorf("%w: counter %q has no delta", ErrInvalidValue, m.ID)
+			}
+		default:
+			return fmt.Errorf("%w: %q", ErrUnknownType, m.MType)
+		}
+	}
+	return s.storage.UpdateBatch(metrics)
 }
 
 func notFound(err error) error {

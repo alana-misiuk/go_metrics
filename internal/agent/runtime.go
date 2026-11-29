@@ -120,13 +120,15 @@ func SendMetrics(stats *AgentStats, cfg config.SenderConfig) {
 	pollCount := stats.PollCount
 	stats.mu.Unlock()
 
-	url := fmt.Sprintf("http://%s/update", cfg.Addr)
-
+	batch := make([]models.Metrics, 0, len(gauges)+1)
 	for name, value := range gauges {
-		_ = post(url, models.Metrics{ID: name, MType: models.Gauge, Value: &value})
+		v := value
+		batch = append(batch, models.Metrics{ID: name, MType: models.Gauge, Value: &v})
 	}
+	batch = append(batch, models.Metrics{ID: "PollCount", MType: models.Counter, Delta: &pollCount})
 
-	if err := post(url, models.Metrics{ID: "PollCount", MType: models.Counter, Delta: &pollCount}); err != nil {
+	url := fmt.Sprintf("http://%s/updates/", cfg.Addr)
+	if err := postBatch(url, batch); err != nil {
 		return
 	}
 
@@ -135,8 +137,12 @@ func SendMetrics(stats *AgentStats, cfg config.SenderConfig) {
 	stats.mu.Unlock()
 }
 
-func post(url string, m models.Metrics) error {
-	data, err := json.Marshal(m)
+func postBatch(url string, metrics []models.Metrics) error {
+	if len(metrics) == 0 {
+		return nil
+	}
+
+	data, err := json.Marshal(metrics)
 	if err != nil {
 		return err
 	}
@@ -166,7 +172,8 @@ func post(url string, m models.Metrics) error {
 	_, _ = io.Copy(io.Discard, resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status %d for %s %s", resp.StatusCode, m.MType, m.ID)
+		return fmt.Errorf("batch update: unexpected status %d", resp.StatusCode)
 	}
 	return nil
 }
+

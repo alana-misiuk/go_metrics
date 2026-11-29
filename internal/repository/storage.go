@@ -2,6 +2,7 @@ package repository
 
 import (
 	"errors"
+	models "go_metrics/internal/model"
 	"maps"
 )
 
@@ -51,4 +52,20 @@ func (s *MemStorage) GetAllGauges() map[string]float64 {
 
 func (s *MemStorage) GetAllCounters() map[string]int64 {
 	return maps.Clone(s.counters)
+}
+
+func (s *MemStorage) UpdateBatch(metrics []models.Metrics) error {
+	for _, m := range metrics {
+		switch m.MType {
+		case models.Gauge:
+			if m.Value != nil {
+				s.gauges[m.ID] = *m.Value
+			}
+		case models.Counter:
+			if m.Delta != nil {
+				s.counters[m.ID] += *m.Delta
+			}
+		}
+	}
+	return nil
 }
