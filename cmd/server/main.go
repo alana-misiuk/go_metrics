@@ -36,16 +36,6 @@ func main() {
 		os.Exit(2)
 	}
 
-	storage := repository.NewMemStorage()
-
-	var fs *repository.FileStorage
-	if cfg.FileStoragePath != "" {
-		fs, err = repository.NewFileStorage(cfg.FileStoragePath, storage, cfg.Restore)
-		if err != nil {
-			log.Error("restore metrics", zap.Error(err))
-		}
-	}
-
 	var db *sql.DB
 	if cfg.DatabaseDSN != "" {
 		db, err = sql.Open("pgx", cfg.DatabaseDSN)
@@ -59,12 +49,37 @@ func main() {
 		log.Info("connected to database")
 	}
 
-	svc := service.NewMetricsService(storage)
-
+	var storage service.Storage
+	var fs *repository.FileStorage
 	var syncSave func() error
-	if fs != nil && cfg.StoreInterval == 0 {
-		syncSave = fs.Save
+
+	if db != nil {
+		pgStore, err := repository.NewPgStorage(db)
+		if err != nil {
+			log.Fatal("init pg storage", zap.Error(err))
+		}
+		storage = pgStore
+		log.Info("using database storage")
+	} else {
+		mem := repository.NewMemStorage()
+		storage = mem
+
+		if cfg.FileStoragePath != "" {
+			fs, err = repository.NewFileStorage(cfg.FileStoragePath, mem, cfg.Restore)
+			if err != nil {
+				log.Error("restore metrics", zap.Error(err))
+			}
+			log.Info("using file storage", zap.String("path", cfg.FileStoragePath))
+		} else {
+			log.Info("using in-memory storage")
+		}
+
+		if fs != nil && cfg.StoreInterval == 0 {
+			syncSave = fs.Save
+		}
 	}
+
+	svc := service.NewMetricsService(storage)
 
 	h := handler.NewHandler(svc, log, syncSave, db)
 	r := handler.NewRouter(h, log)

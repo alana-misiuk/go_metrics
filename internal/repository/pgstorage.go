@@ -1,0 +1,104 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+)
+
+type PgStorage struct {
+	db *sql.DB
+}
+
+func NewPgStorage(db *sql.DB) (*PgStorage, error) {
+	s := &PgStorage{db: db}
+	if err := s.migrate(context.Background()); err != nil {
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	return s, nil
+}
+
+func (s *PgStorage) migrate(ctx context.Context) error {
+	query := `
+		CREATE TABLE IF NOT EXISTS gauges (
+			name  TEXT PRIMARY KEY,
+			value DOUBLE PRECISION NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS counters (
+			name  TEXT PRIMARY KEY,
+			value BIGINT NOT NULL
+		);
+	`
+	_, err := s.db.ExecContext(ctx, query)
+	return err
+}
+
+func (s *PgStorage) UpdateGauge(name string, value float64) error {
+	_, err := s.db.ExecContext(context.Background(),
+		`INSERT INTO gauges (name, value) VALUES ($1, $2)
+		 ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`,
+		name, value)
+	return err
+}
+
+func (s *PgStorage) GetGauge(name string) (float64, error) {
+	var value float64
+	err := s.db.QueryRowContext(context.Background(),
+		`SELECT value FROM gauges WHERE name = $1`, name).Scan(&value)
+	if err == sql.ErrNoRows {
+		return 0, ErrNotFound
+	}
+	return value, err
+}
+
+func (s *PgStorage) GetAllGauges() map[string]float64 {
+	result := make(map[string]float64)
+	rows, err := s.db.QueryContext(context.Background(), `SELECT name, value FROM gauges`)
+	if err != nil {
+		return result
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var value float64
+		if err := rows.Scan(&name, &value); err == nil {
+			result[name] = value
+		}
+	}
+	return result
+}
+
+func (s *PgStorage) UpdateCounter(name string, value int64) error {
+	_, err := s.db.ExecContext(context.Background(),
+		`INSERT INTO counters (name, value) VALUES ($1, $2)
+		 ON CONFLICT (name) DO UPDATE SET value = counters.value + EXCLUDED.value`,
+		name, value)
+	return err
+}
+
+func (s *PgStorage) GetCounter(name string) (int64, error) {
+	var value int64
+	err := s.db.QueryRowContext(context.Background(),
+		`SELECT value FROM counters WHERE name = $1`, name).Scan(&value)
+	if err == sql.ErrNoRows {
+		return 0, ErrNotFound
+	}
+	return value, err
+}
+
+func (s *PgStorage) GetAllCounters() map[string]int64 {
+	result := make(map[string]int64)
+	rows, err := s.db.QueryContext(context.Background(), `SELECT name, value FROM counters`)
+	if err != nil {
+		return result
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var value int64
+		if err := rows.Scan(&name, &value); err == nil {
+			result[name] = value
+		}
+	}
+	return result
+}
