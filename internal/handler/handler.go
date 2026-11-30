@@ -21,7 +21,7 @@ type MetricsService interface {
 	UpdateMetric(m models.Metrics) (models.Metrics, error)
 	UpdateBatch(metrics []models.Metrics) error
 	Get(metricType, name string) (models.Metrics, error)
-	GetAll() (gauges map[string]float64, counters map[string]int64)
+	GetAll() (map[string]float64, map[string]int64, error)
 }
 
 type Handler struct {
@@ -114,7 +114,11 @@ type metricsPageData struct {
 }
 
 func (h *Handler) GetAllMetrics(w http.ResponseWriter, r *http.Request) {
-	gauges, counters := h.svc.GetAll()
+	gauges, counters, err := h.svc.GetAll()
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
 	data := metricsPageData{Gauges: gauges, Counters: counters}
 
 	var buf bytes.Buffer

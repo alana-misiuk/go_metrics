@@ -23,8 +23,14 @@ func NewFileStorage(path string, mem *MemStorage, restore bool) (*FileStorage, e
 }
 
 func (f *FileStorage) Save() error {
-	gauges := f.mem.GetAllGauges()
-	counters := f.mem.GetAllCounters()
+	gauges, err := f.mem.GetAllGauges()
+	if err != nil {
+		return err
+	}
+	counters, err := f.mem.GetAllCounters()
+	if err != nil {
+		return err
+	}
 
 	metrics := make([]models.Metrics, 0, len(gauges)+len(counters))
 	for name, value := range gauges {

@@ -90,9 +90,9 @@ func (s *PgStorage) GetGauge(name string) (float64, error) {
 	return value, err
 }
 
-func (s *PgStorage) GetAllGauges() map[string]float64 {
+func (s *PgStorage) GetAllGauges() (map[string]float64, error) {
 	var result map[string]float64
-	_ = retryOnConnErr(func() error {
+	err := retryOnConnErr(func() error {
 		result = make(map[string]float64)
 		rows, err := s.db.QueryContext(context.Background(), `SELECT name, value FROM gauges`)
 		if err != nil {
@@ -102,16 +102,17 @@ func (s *PgStorage) GetAllGauges() map[string]float64 {
 		for rows.Next() {
 			var name string
 			var v float64
-			if err := rows.Scan(&name, &v); err == nil {
-				result[name] = v
+			if err := rows.Scan(&name, &v); err != nil {
+				return err
 			}
+			result[name] = v
 		}
 		return rows.Err()
 	})
-	if result == nil {
-		return make(map[string]float64)
+	if err != nil {
+		return nil, err
 	}
-	return result
+	return result, nil
 }
 
 func (s *PgStorage) UpdateCounter(name string, value int64) error {
@@ -137,9 +138,9 @@ func (s *PgStorage) GetCounter(name string) (int64, error) {
 	return value, err
 }
 
-func (s *PgStorage) GetAllCounters() map[string]int64 {
+func (s *PgStorage) GetAllCounters() (map[string]int64, error) {
 	var result map[string]int64
-	_ = retryOnConnErr(func() error {
+	err := retryOnConnErr(func() error {
 		result = make(map[string]int64)
 		rows, err := s.db.QueryContext(context.Background(), `SELECT name, value FROM counters`)
 		if err != nil {
@@ -149,16 +150,17 @@ func (s *PgStorage) GetAllCounters() map[string]int64 {
 		for rows.Next() {
 			var name string
 			var v int64
-			if err := rows.Scan(&name, &v); err == nil {
-				result[name] = v
+			if err := rows.Scan(&name, &v); err != nil {
+				return err
 			}
+			result[name] = v
 		}
 		return rows.Err()
 	})
-	if result == nil {
-		return make(map[string]int64)
+	if err != nil {
+		return nil, err
 	}
-	return result
+	return result, nil
 }
 
 func (s *PgStorage) UpdateBatch(metrics []models.Metrics) error {

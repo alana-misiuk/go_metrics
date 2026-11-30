@@ -18,11 +18,11 @@ var (
 type Storage interface {
 	UpdateGauge(name string, value float64) error
 	GetGauge(name string) (float64, error)
-	GetAllGauges() map[string]float64
+	GetAllGauges() (map[string]float64, error)
 
 	UpdateCounter(name string, value int64) error
 	GetCounter(name string) (int64, error)
-	GetAllCounters() map[string]int64
+	GetAllCounters() (map[string]int64, error)
 
 	UpdateBatch(metrics []models.Metrics) error
 }
@@ -109,8 +109,16 @@ func (s *MetricsService) Get(metricType, name string) (models.Metrics, error) {
 	return m, nil
 }
 
-func (s *MetricsService) GetAll() (gauges map[string]float64, counters map[string]int64) {
-	return s.storage.GetAllGauges(), s.storage.GetAllCounters()
+func (s *MetricsService) GetAll() (map[string]float64, map[string]int64, error) {
+	gauges, err := s.storage.GetAllGauges()
+	if err != nil {
+		return nil, nil, err
+	}
+	counters, err := s.storage.GetAllCounters()
+	if err != nil {
+		return nil, nil, err
+	}
+	return gauges, counters, nil
 }
 
 func (s *MetricsService) UpdateBatch(metrics []models.Metrics) error {

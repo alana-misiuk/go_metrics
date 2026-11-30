@@ -56,16 +56,16 @@ func (s *MemStorage) GetCounter(name string) (int64, error) {
 	return value, nil
 }
 
-func (s *MemStorage) GetAllGauges() map[string]float64 {
+func (s *MemStorage) GetAllGauges() (map[string]float64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return maps.Clone(s.gauges)
+	return maps.Clone(s.gauges), nil
 }
 
-func (s *MemStorage) GetAllCounters() map[string]int64 {
+func (s *MemStorage) GetAllCounters() (map[string]int64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return maps.Clone(s.counters)
+	return maps.Clone(s.counters), nil
 }
 
 func (s *MemStorage) UpdateBatch(metrics []models.Metrics) error {
