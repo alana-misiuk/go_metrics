@@ -4,16 +4,53 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go_metrics/internal/config"
 	models "go_metrics/internal/model"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"runtime"
 	"sync"
 	"time"
 )
+
+type statusError struct {
+	code int
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("unexpected status %d", e.code)
+}
+
+func isRetriable(err error) bool {
+	var se *statusError
+	if errors.As(err, &se) {
+		switch se.code {
+		case http.StatusTooManyRequests,
+			http.StatusBadGateway,
+			http.StatusServiceUnavailable,
+			http.StatusGatewayTimeout:
+			return true
+		default:
+			return false
+		}
+	}
+
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return true
+	}
+
+	return false
+}
 
 type AgentStats struct {
 	mu            sync.Mutex
@@ -148,6 +185,9 @@ func postBatch(url string, metrics []models.Metrics) error {
 	var lastErr error
 	for attempt := 0; attempt <= len(retryIntervals); attempt++ {
 		if attempt > 0 {
+			if !isRetriable(lastErr) {
+				return lastErr
+			}
 			time.Sleep(retryIntervals[attempt-1])
 		}
 		lastErr = doPostBatch(url, metrics)
@@ -189,7 +229,7 @@ func doPostBatch(url string, metrics []models.Metrics) error {
 	_, _ = io.Copy(io.Discard, resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("batch update: unexpected status %d", resp.StatusCode)
+		return &statusError{code: resp.StatusCode}
 	}
 	return nil
 }
