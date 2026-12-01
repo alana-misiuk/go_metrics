@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"errors"
 	models "go_metrics/internal/model"
 	"maps"
@@ -22,14 +23,14 @@ func NewMemStorage() *MemStorage {
 	}
 }
 
-func (s *MemStorage) UpdateGauge(name string, value float64) error {
+func (s *MemStorage) UpdateGauge(_ context.Context, name string, value float64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gauges[name] = value
 	return nil
 }
 
-func (s *MemStorage) GetGauge(name string) (float64, error) {
+func (s *MemStorage) GetGauge(_ context.Context, name string) (float64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	value, ok := s.gauges[name]
@@ -39,14 +40,14 @@ func (s *MemStorage) GetGauge(name string) (float64, error) {
 	return value, nil
 }
 
-func (s *MemStorage) UpdateCounter(name string, value int64) error {
+func (s *MemStorage) UpdateCounter(_ context.Context, name string, value int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.counters[name] = s.counters[name] + value
 	return nil
 }
 
-func (s *MemStorage) GetCounter(name string) (int64, error) {
+func (s *MemStorage) GetCounter(_ context.Context, name string) (int64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	value, ok := s.counters[name]
@@ -56,19 +57,19 @@ func (s *MemStorage) GetCounter(name string) (int64, error) {
 	return value, nil
 }
 
-func (s *MemStorage) GetAllGauges() (map[string]float64, error) {
+func (s *MemStorage) GetAllGauges(_ context.Context) (map[string]float64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return maps.Clone(s.gauges), nil
 }
 
-func (s *MemStorage) GetAllCounters() (map[string]int64, error) {
+func (s *MemStorage) GetAllCounters(_ context.Context) (map[string]int64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return maps.Clone(s.counters), nil
 }
 
-func (s *MemStorage) UpdateBatch(metrics []models.Metrics) error {
+func (s *MemStorage) UpdateBatch(_ context.Context, metrics []models.Metrics) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, m := range metrics {

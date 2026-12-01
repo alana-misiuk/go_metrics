@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"flag"
@@ -36,6 +37,9 @@ func main() {
 		os.Exit(2)
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	var db *sql.DB
 	if cfg.DatabaseDSN != "" {
 		db, err = sql.Open("pgx", cfg.DatabaseDSN)
@@ -43,7 +47,7 @@ func main() {
 			log.Fatal("open database", zap.Error(err))
 		}
 		defer db.Close()
-		if err = db.Ping(); err != nil {
+		if err = db.PingContext(ctx); err != nil {
 			log.Fatal("ping database", zap.Error(err))
 		}
 		log.Info("connected to database")
@@ -51,7 +55,7 @@ func main() {
 
 	var storage service.Storage
 	var fs *repository.FileStorage
-	var syncSave func() error
+	var syncSave func(context.Context) error
 
 	if db != nil {
 		pgStore, err := repository.NewPgStorage(db)
@@ -65,7 +69,7 @@ func main() {
 		storage = mem
 
 		if cfg.FileStoragePath != "" {
-			fs, err = repository.NewFileStorage(cfg.FileStoragePath, mem, cfg.Restore)
+			fs, err = repository.NewFileStorage(ctx, cfg.FileStoragePath, mem, cfg.Restore)
 			if err != nil {
 				log.Error("restore metrics", zap.Error(err))
 			}
@@ -88,20 +92,23 @@ func main() {
 		go func() {
 			ticker := time.NewTicker(time.Duration(cfg.StoreInterval) * time.Second)
 			defer ticker.Stop()
-			for range ticker.C {
-				if err := fs.Save(); err != nil {
-					log.Error("periodic save", zap.Error(err))
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if err := fs.Save(ctx); err != nil {
+						log.Error("periodic save", zap.Error(err))
+					}
 				}
 			}
 		}()
 	}
 
 	if fs != nil {
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		go func() {
-			<-sigCh
-			if err := fs.Save(); err != nil {
+			<-ctx.Done()
+			if err := fs.Save(context.Background()); err != nil {
 				log.Error("save on shutdown", zap.Error(err))
 			}
 			os.Exit(0)

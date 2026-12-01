@@ -28,7 +28,7 @@ func isConnectionException(err error) bool {
 	return false
 }
 
-func retryOnConnErr(fn func() error) error {
+func retryOnConnErr(ctx context.Context, fn func() error) error {
 	err := fn()
 	if err == nil {
 		return nil
@@ -37,7 +37,13 @@ func retryOnConnErr(fn func() error) error {
 		if !isConnectionException(err) {
 			return err
 		}
-		time.Sleep(interval)
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errors.Join(err, ctx.Err())
+		case <-timer.C:
+		}
 		err = fn()
 		if err == nil {
 			return nil
@@ -81,9 +87,9 @@ func (s *PgStorage) migrate() error {
 	return nil
 }
 
-func (s *PgStorage) UpdateGauge(name string, value float64) error {
-	return retryOnConnErr(func() error {
-		_, err := s.db.ExecContext(context.Background(),
+func (s *PgStorage) UpdateGauge(ctx context.Context, name string, value float64) error {
+	return retryOnConnErr(ctx, func() error {
+		_, err := s.db.ExecContext(ctx,
 			`INSERT INTO gauges (name, value) VALUES ($1, $2)
 			 ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`,
 			name, value)
@@ -91,12 +97,12 @@ func (s *PgStorage) UpdateGauge(name string, value float64) error {
 	})
 }
 
-func (s *PgStorage) GetGauge(name string) (float64, error) {
+func (s *PgStorage) GetGauge(ctx context.Context, name string) (float64, error) {
 	var value float64
-	err := retryOnConnErr(func() error {
-		e := s.db.QueryRowContext(context.Background(),
+	err := retryOnConnErr(ctx, func() error {
+		e := s.db.QueryRowContext(ctx,
 			`SELECT value FROM gauges WHERE name = $1`, name).Scan(&value)
-		if e == sql.ErrNoRows {
+		if errors.Is(e, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		return e
@@ -104,11 +110,11 @@ func (s *PgStorage) GetGauge(name string) (float64, error) {
 	return value, err
 }
 
-func (s *PgStorage) GetAllGauges() (map[string]float64, error) {
+func (s *PgStorage) GetAllGauges(ctx context.Context) (map[string]float64, error) {
 	var result map[string]float64
-	err := retryOnConnErr(func() error {
+	err := retryOnConnErr(ctx, func() error {
 		result = make(map[string]float64)
-		rows, err := s.db.QueryContext(context.Background(), `SELECT name, value FROM gauges`)
+		rows, err := s.db.QueryContext(ctx, `SELECT name, value FROM gauges`)
 		if err != nil {
 			return err
 		}
@@ -129,9 +135,9 @@ func (s *PgStorage) GetAllGauges() (map[string]float64, error) {
 	return result, nil
 }
 
-func (s *PgStorage) UpdateCounter(name string, value int64) error {
-	return retryOnConnErr(func() error {
-		_, err := s.db.ExecContext(context.Background(),
+func (s *PgStorage) UpdateCounter(ctx context.Context, name string, value int64) error {
+	return retryOnConnErr(ctx, func() error {
+		_, err := s.db.ExecContext(ctx,
 			`INSERT INTO counters (name, value) VALUES ($1, $2)
 			 ON CONFLICT (name) DO UPDATE SET value = counters.value + EXCLUDED.value`,
 			name, value)
@@ -139,12 +145,12 @@ func (s *PgStorage) UpdateCounter(name string, value int64) error {
 	})
 }
 
-func (s *PgStorage) GetCounter(name string) (int64, error) {
+func (s *PgStorage) GetCounter(ctx context.Context, name string) (int64, error) {
 	var value int64
-	err := retryOnConnErr(func() error {
-		e := s.db.QueryRowContext(context.Background(),
+	err := retryOnConnErr(ctx, func() error {
+		e := s.db.QueryRowContext(ctx,
 			`SELECT value FROM counters WHERE name = $1`, name).Scan(&value)
-		if e == sql.ErrNoRows {
+		if errors.Is(e, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		return e
@@ -152,11 +158,11 @@ func (s *PgStorage) GetCounter(name string) (int64, error) {
 	return value, err
 }
 
-func (s *PgStorage) GetAllCounters() (map[string]int64, error) {
+func (s *PgStorage) GetAllCounters(ctx context.Context) (map[string]int64, error) {
 	var result map[string]int64
-	err := retryOnConnErr(func() error {
+	err := retryOnConnErr(ctx, func() error {
 		result = make(map[string]int64)
-		rows, err := s.db.QueryContext(context.Background(), `SELECT name, value FROM counters`)
+		rows, err := s.db.QueryContext(ctx, `SELECT name, value FROM counters`)
 		if err != nil {
 			return err
 		}
@@ -177,15 +183,15 @@ func (s *PgStorage) GetAllCounters() (map[string]int64, error) {
 	return result, nil
 }
 
-func (s *PgStorage) UpdateBatch(metrics []models.Metrics) error {
-	return retryOnConnErr(func() error {
-		tx, err := s.db.BeginTx(context.Background(), nil)
+func (s *PgStorage) UpdateBatch(ctx context.Context, metrics []models.Metrics) error {
+	return retryOnConnErr(ctx, func() error {
+		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("begin tx: %w", err)
 		}
 		defer tx.Rollback()
 
-		gaugeStmt, err := tx.Prepare(
+		gaugeStmt, err := tx.PrepareContext(ctx,
 			`INSERT INTO gauges (name, value) VALUES ($1, $2)
 			 ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`)
 		if err != nil {
@@ -193,7 +199,7 @@ func (s *PgStorage) UpdateBatch(metrics []models.Metrics) error {
 		}
 		defer gaugeStmt.Close()
 
-		counterStmt, err := tx.Prepare(
+		counterStmt, err := tx.PrepareContext(ctx,
 			`INSERT INTO counters (name, value) VALUES ($1, $2)
 			 ON CONFLICT (name) DO UPDATE SET value = counters.value + EXCLUDED.value`)
 		if err != nil {
@@ -205,13 +211,13 @@ func (s *PgStorage) UpdateBatch(metrics []models.Metrics) error {
 			switch m.MType {
 			case models.Gauge:
 				if m.Value != nil {
-					if _, err := gaugeStmt.Exec(m.ID, *m.Value); err != nil {
+					if _, err := gaugeStmt.ExecContext(ctx, m.ID, *m.Value); err != nil {
 						return err
 					}
 				}
 			case models.Counter:
 				if m.Delta != nil {
-					if _, err := counterStmt.Exec(m.ID, *m.Delta); err != nil {
+					if _, err := counterStmt.ExecContext(ctx, m.ID, *m.Delta); err != nil {
 						return err
 					}
 				}

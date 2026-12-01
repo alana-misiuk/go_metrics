@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -17,21 +18,21 @@ import (
 )
 
 type MetricsService interface {
-	Update(metricType, name, rawValue string) error
-	UpdateMetric(m models.Metrics) (models.Metrics, error)
-	UpdateBatch(metrics []models.Metrics) error
-	Get(metricType, name string) (models.Metrics, error)
-	GetAll() (map[string]float64, map[string]int64, error)
+	Update(ctx context.Context, metricType, name, rawValue string) error
+	UpdateMetric(ctx context.Context, m models.Metrics) (models.Metrics, error)
+	UpdateBatch(ctx context.Context, metrics []models.Metrics) error
+	Get(ctx context.Context, metricType, name string) (models.Metrics, error)
+	GetAll(ctx context.Context) (map[string]float64, map[string]int64, error)
 }
 
 type Handler struct {
 	svc      MetricsService
 	log      *zap.Logger
-	onUpdate func() error
+	onUpdate func(context.Context) error
 	db       *sql.DB
 }
 
-func NewHandler(svc MetricsService, log *zap.Logger, onUpdate func() error, db *sql.DB) *Handler {
+func NewHandler(svc MetricsService, log *zap.Logger, onUpdate func(context.Context) error, db *sql.DB) *Handler {
 	return &Handler{svc: svc, log: log, onUpdate: onUpdate, db: db}
 }
 
@@ -69,6 +70,7 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 
 func (h *Handler) UpdateMetric(w http.ResponseWriter, r *http.Request) {
 	err := h.svc.Update(
+		r.Context(),
 		chi.URLParam(r, "type"),
 		chi.URLParam(r, "name"),
 		chi.URLParam(r, "value"),
@@ -78,7 +80,7 @@ func (h *Handler) UpdateMetric(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.afterUpdate(); err != nil {
+	if err := h.afterUpdate(r.Context()); err != nil {
 		h.writeError(w, r, err)
 		return
 	}
@@ -89,7 +91,7 @@ func (h *Handler) UpdateMetric(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) GetMetric(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain")
 
-	m, err := h.svc.Get(chi.URLParam(r, "type"), chi.URLParam(r, "name"))
+	m, err := h.svc.Get(r.Context(), chi.URLParam(r, "type"), chi.URLParam(r, "name"))
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -114,7 +116,7 @@ type metricsPageData struct {
 }
 
 func (h *Handler) GetAllMetrics(w http.ResponseWriter, r *http.Request) {
-	gauges, counters, err := h.svc.GetAll()
+	gauges, counters, err := h.svc.GetAll(r.Context())
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -140,12 +142,12 @@ func (h *Handler) UpdateMetricJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	m, err := h.svc.UpdateMetric(req)
+	m, err := h.svc.UpdateMetric(r.Context(), req)
 	if err != nil {
 		h.writeError(w, r, err)
 		return
 	}
-	if err := h.afterUpdate(); err != nil {
+	if err := h.afterUpdate(r.Context()); err != nil {
 		h.writeError(w, r, err)
 		return
 	}
@@ -159,20 +161,20 @@ func (h *Handler) UpdateBatchJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.svc.UpdateBatch(metrics); err != nil {
+	if err := h.svc.UpdateBatch(r.Context(), metrics); err != nil {
 		h.writeError(w, r, err)
 		return
 	}
-	if err := h.afterUpdate(); err != nil {
+	if err := h.afterUpdate(r.Context()); err != nil {
 		h.writeError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
 }
 
-func (h *Handler) afterUpdate() error {
+func (h *Handler) afterUpdate(ctx context.Context) error {
 	if h.onUpdate != nil {
-		return h.onUpdate()
+		return h.onUpdate(ctx)
 	}
 	return nil
 }
@@ -184,7 +186,7 @@ func (h *Handler) GetMetricJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	m, err := h.svc.Get(req.MType, req.ID)
+	m, err := h.svc.Get(r.Context(), req.MType, req.ID)
 	if err != nil {
 		h.writeError(w, r, err)
 		return

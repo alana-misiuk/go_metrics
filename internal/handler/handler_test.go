@@ -106,8 +106,8 @@ func TestUpdateMetric_WrongMethod(t *testing.T) {
 
 func TestGetAllMetrics_ListsMetrics(t *testing.T) {
 	storage := repository.NewMemStorage()
-	storage.UpdateGauge("Alloc", 1.5)
-	storage.UpdateCounter("PollCount", 3)
+	storage.UpdateGauge(context.Background(), "Alloc", 1.5)
+	storage.UpdateCounter(context.Background(), "PollCount", 3)
 	h := NewHandler(service.NewMetricsService(storage), zap.NewNop(), nil, nil)
 
 	w := httptest.NewRecorder()
@@ -129,7 +129,7 @@ func TestGetAllMetrics_ListsMetrics(t *testing.T) {
 
 func TestGetAllMetrics_EscapesNames(t *testing.T) {
 	storage := repository.NewMemStorage()
-	storage.UpdateGauge(`<script>alert("x")</script>&`, 1)
+	storage.UpdateGauge(context.Background(), `<script>alert("x")</script>&`, 1)
 	h := NewHandler(service.NewMetricsService(storage), zap.NewNop(), nil, nil)
 
 	w := httptest.NewRecorder()
