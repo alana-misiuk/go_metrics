@@ -3,14 +3,20 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"embed"
 	"errors"
 	"fmt"
 	models "go_metrics/internal/model"
 	"strings"
 	"time"
 
+	"github.com/golang-migrate/migrate/v4"
+	"github.com/golang-migrate/migrate/v4/database/postgres"
+	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/jackc/pgx/v5/pgconn"
 )
+
+var migrationsFS embed.FS
 
 var pgRetryIntervals = []time.Duration{1 * time.Second, 3 * time.Second, 5 * time.Second}
 
@@ -46,25 +52,33 @@ type PgStorage struct {
 
 func NewPgStorage(db *sql.DB) (*PgStorage, error) {
 	s := &PgStorage{db: db}
-	if err := s.migrate(context.Background()); err != nil {
+	if err := s.migrate(); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	return s, nil
 }
 
-func (s *PgStorage) migrate(ctx context.Context) error {
-	query := `
-		CREATE TABLE IF NOT EXISTS gauges (
-			name  TEXT PRIMARY KEY,
-			value DOUBLE PRECISION NOT NULL
-		);
-		CREATE TABLE IF NOT EXISTS counters (
-			name  TEXT PRIMARY KEY,
-			value BIGINT NOT NULL
-		);
-	`
-	_, err := s.db.ExecContext(ctx, query)
-	return err
+func (s *PgStorage) migrate() error {
+	src, err := iofs.New(migrationsFS, "migrations")
+	if err != nil {
+		return fmt.Errorf("migration source: %w", err)
+	}
+
+	driver, err := postgres.WithInstance(s.db, &postgres.Config{})
+	if err != nil {
+		return fmt.Errorf("migration driver: %w", err)
+	}
+
+	m, err := migrate.NewWithInstance("iofs", src, "postgres", driver)
+	if err != nil {
+		return fmt.Errorf("migrate init: %w", err)
+	}
+
+	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		return fmt.Errorf("migrate up: %w", err)
+	}
+
+	return nil
 }
 
 func (s *PgStorage) UpdateGauge(name string, value float64) error {
