@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+//go:embed migrations/*.sql
 var migrationsFS embed.FS
 
 var pgRetryIntervals = []time.Duration{1 * time.Second, 3 * time.Second, 5 * time.Second}
