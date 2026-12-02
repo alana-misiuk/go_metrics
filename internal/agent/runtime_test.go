@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func TestCollectMetrics_PollCountIncrements(t *testing.T) {
@@ -232,7 +234,11 @@ func TestPostBatch_RepeatCarriesSameKey(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	delta := int64(7)
-	batch := []models.Metrics{{ID: "PollCount", MType: models.Counter, Delta: &delta}}
+	batch := &Batch{
+		ID:        uuid.NewString(),
+		Metrics:   []models.Metrics{{ID: "PollCount", MType: models.Counter, Delta: &delta}},
+		PollCount: delta,
+	}
 	if err := postBatch(srv.URL+"/updates/", batch); err != nil {
 		t.Fatalf("postBatch() err = %v, want success on retry", err)
 	}
@@ -252,7 +258,7 @@ func TestPostBatch_RepeatCarriesSameKey(t *testing.T) {
 
 // Разные отправки должны получать разные ключи, иначе сервер отбросит
 // легитимный следующий прирост как повтор.
-func TestPostBatch_DistinctSendsGetDistinctKeys(t *testing.T) {
+func TestSendMetrics_DistinctSendsGetDistinctKeys(t *testing.T) {
 	var mu sync.Mutex
 	var keys []string
 
@@ -264,17 +270,109 @@ func TestPostBatch_DistinctSendsGetDistinctKeys(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	delta := int64(1)
-	batch := []models.Metrics{{ID: "PollCount", MType: models.Counter, Delta: &delta}}
+	cfg := config.SenderConfig{Addr: strings.TrimPrefix(srv.URL, "http://")}
+	stats := &AgentStats{}
+
 	for range 2 {
-		if err := postBatch(srv.URL+"/updates/", batch); err != nil {
-			t.Fatalf("postBatch() err = %v", err)
+		CollectMetrics(stats)
+		if err := SendMetrics(stats, cfg); err != nil {
+			t.Fatalf("SendMetrics() err = %v", err)
 		}
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
+	if len(keys) != 2 {
+		t.Fatalf("got %d requests, want 2", len(keys))
+	}
 	if keys[0] == keys[1] {
 		t.Errorf("both sends used key %q, want distinct keys", keys[0])
+	}
+	for _, k := range keys {
+		if _, err := uuid.Parse(k); err != nil {
+			t.Errorf("key %q is not a valid UUID: %v", k, err)
+		}
+	}
+}
+
+// Неудачная отправка оставляет пакет неподтверждённым: следующий цикл
+// обязан отправить тот же пакет с тем же ключом, иначе сервер не распознает
+// повтор и дельта удвоится.
+func TestSendMetrics_UnconfirmedBatchKeepsKeyAcrossCycles(t *testing.T) {
+	restore := retryIntervals
+	retryIntervals = nil
+	t.Cleanup(func() { retryIntervals = restore })
+
+	var mu sync.Mutex
+	var keys []string
+	var deltas []int64
+	fail := true
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gz, err := gzip.NewReader(r.Body)
+		if err != nil {
+			t.Errorf("gzip: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		defer gz.Close()
+
+		var batch []models.Metrics
+		if err := json.NewDecoder(gz).Decode(&batch); err != nil {
+			t.Errorf("decode: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		mu.Lock()
+		keys = append(keys, r.Header.Get(models.IdempotencyKeyHeader))
+		for _, m := range batch {
+			if m.ID == "PollCount" && m.Delta != nil {
+				deltas = append(deltas, *m.Delta)
+			}
+		}
+		failNow := fail
+		fail = false
+		mu.Unlock()
+
+		if failNow {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := config.SenderConfig{Addr: strings.TrimPrefix(srv.URL, "http://")}
+	stats := &AgentStats{}
+
+	CollectMetrics(stats)
+	CollectMetrics(stats)
+	if err := SendMetrics(stats, cfg); err == nil {
+		t.Fatal("SendMetrics() err = nil, want error on first send")
+	}
+	if stats.PollCount != 2 {
+		t.Fatalf("PollCount after failed send = %d, want 2", stats.PollCount)
+	}
+
+	CollectMetrics(stats)
+	if err := SendMetrics(stats, cfg); err != nil {
+		t.Fatalf("SendMetrics() err = %v, want success on second send", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(keys) != 2 {
+		t.Fatalf("got %d requests, want 2", len(keys))
+	}
+	if keys[0] != keys[1] {
+		t.Errorf("second send used key %q, want the unconfirmed batch key %q", keys[1], keys[0])
+	}
+	if len(deltas) != 2 || deltas[0] != 2 || deltas[1] != 2 {
+		t.Errorf("deltas sent = %v, want [2 2]: the unconfirmed batch must be resent as is", deltas)
+	}
+	// Опрос, сделанный между циклами, остаётся в счётчике и уйдёт следующим пакетом.
+	if stats.PollCount != 1 {
+		t.Errorf("PollCount after confirmed send = %d, want 1", stats.PollCount)
 	}
 }
