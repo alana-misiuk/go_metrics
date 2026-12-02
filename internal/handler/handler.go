@@ -20,7 +20,7 @@ import (
 type MetricsService interface {
 	Update(ctx context.Context, metricType, name, rawValue string) error
 	UpdateMetric(ctx context.Context, m models.Metrics) (models.Metrics, error)
-	UpdateBatch(ctx context.Context, metrics []models.Metrics) error
+	UpdateBatch(ctx context.Context, key string, metrics []models.Metrics) error
 	Get(ctx context.Context, metricType, name string) (models.Metrics, error)
 	GetAll(ctx context.Context) (map[string]float64, map[string]int64, error)
 }
@@ -161,7 +161,7 @@ func (h *Handler) UpdateBatchJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.svc.UpdateBatch(r.Context(), metrics); err != nil {
+	if err := h.svc.UpdateBatch(r.Context(), r.Header.Get(models.IdempotencyKeyHeader), metrics); err != nil {
 		h.writeError(w, r, err)
 		return
 	}

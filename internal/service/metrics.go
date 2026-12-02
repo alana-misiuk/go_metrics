@@ -25,7 +25,7 @@ type Storage interface {
 	GetCounter(ctx context.Context, name string) (int64, error)
 	GetAllCounters(ctx context.Context) (map[string]int64, error)
 
-	UpdateBatch(ctx context.Context, metrics []models.Metrics) error
+	UpdateBatch(ctx context.Context, key string, metrics []models.Metrics) error
 }
 
 type MetricsService struct {
@@ -122,7 +122,7 @@ func (s *MetricsService) GetAll(ctx context.Context) (map[string]float64, map[st
 	return gauges, counters, nil
 }
 
-func (s *MetricsService) UpdateBatch(ctx context.Context, metrics []models.Metrics) error {
+func (s *MetricsService) UpdateBatch(ctx context.Context, key string, metrics []models.Metrics) error {
 	for _, m := range metrics {
 		if m.ID == "" {
 			return ErrNameRequired
@@ -140,7 +140,7 @@ func (s *MetricsService) UpdateBatch(ctx context.Context, metrics []models.Metri
 			return fmt.Errorf("%w: %q", ErrUnknownType, m.MType)
 		}
 	}
-	return s.storage.UpdateBatch(ctx, metrics)
+	return s.storage.UpdateBatch(ctx, key, metrics)
 }
 
 func notFound(err error) error {

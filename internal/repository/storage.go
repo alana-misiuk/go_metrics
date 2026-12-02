@@ -10,17 +10,42 @@ import (
 
 var ErrNotFound = errors.New("metric not found")
 
+// seenBatchLimit ограничивает память, которую занимают ключи отправок:
+// повтор приходит сразу за потерянным ответом, поэтому хранить всю историю не нужно.
+const seenBatchLimit = 1024
+
 type MemStorage struct {
-	mu       sync.RWMutex
-	gauges   map[string]float64
-	counters map[string]int64
+	mu        sync.RWMutex
+	gauges    map[string]float64
+	counters  map[string]int64
+	seen      map[string]struct{}
+	seenOrder []string
 }
 
 func NewMemStorage() *MemStorage {
 	return &MemStorage{
 		gauges:   make(map[string]float64),
 		counters: make(map[string]int64),
+		seen:     make(map[string]struct{}),
 	}
+}
+
+// claimBatch возвращает false, если батч с этим ключом уже применён.
+// Вызывается под удерживаемым s.mu.
+func (s *MemStorage) claimBatch(key string) bool {
+	if key == "" {
+		return true
+	}
+	if _, ok := s.seen[key]; ok {
+		return false
+	}
+	if len(s.seenOrder) >= seenBatchLimit {
+		delete(s.seen, s.seenOrder[0])
+		s.seenOrder = append(s.seenOrder[:0], s.seenOrder[1:]...)
+	}
+	s.seen[key] = struct{}{}
+	s.seenOrder = append(s.seenOrder, key)
+	return true
 }
 
 func (s *MemStorage) UpdateGauge(_ context.Context, name string, value float64) error {
@@ -69,9 +94,12 @@ func (s *MemStorage) GetAllCounters(_ context.Context) (map[string]int64, error)
 	return maps.Clone(s.counters), nil
 }
 
-func (s *MemStorage) UpdateBatch(_ context.Context, metrics []models.Metrics) error {
+func (s *MemStorage) UpdateBatch(_ context.Context, key string, metrics []models.Metrics) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.claimBatch(key) {
+		return nil
+	}
 	for _, m := range metrics {
 		switch m.MType {
 		case models.Gauge:

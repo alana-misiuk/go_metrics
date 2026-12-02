@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestCollectMetrics_PollCountIncrements(t *testing.T) {
@@ -203,5 +204,77 @@ func TestSendMetrics_KeepsPollsCollectedDuringSend(t *testing.T) {
 
 	if stats.PollCount != 1 {
 		t.Errorf("PollCount = %d, want 1: poll made during send was lost", stats.PollCount)
+	}
+}
+
+// Сценарий: сервер применил батч, но ответ потерялся. Агент обязан повторить
+// отправку с тем же ключом, иначе сервер не распознает повтор.
+func TestPostBatch_RepeatCarriesSameKey(t *testing.T) {
+	restore := retryIntervals
+	retryIntervals = []time.Duration{10 * time.Millisecond}
+	t.Cleanup(func() { retryIntervals = restore })
+
+	var mu sync.Mutex
+	var keys []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		keys = append(keys, r.Header.Get(models.IdempotencyKeyHeader))
+		first := len(keys) == 1
+		mu.Unlock()
+
+		if first {
+			// Запись прошла, но ответ до агента не доходит.
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	delta := int64(7)
+	batch := []models.Metrics{{ID: "PollCount", MType: models.Counter, Delta: &delta}}
+	if err := postBatch(srv.URL+"/updates/", batch); err != nil {
+		t.Fatalf("postBatch() err = %v, want success on retry", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(keys) != 2 {
+		t.Fatalf("got %d requests, want 2 (lost response must be retried)", len(keys))
+	}
+	if keys[0] == "" {
+		t.Fatal("batch sent without an idempotency key")
+	}
+	if keys[0] != keys[1] {
+		t.Errorf("retry key = %q, want same as first send %q", keys[1], keys[0])
+	}
+}
+
+// Разные отправки должны получать разные ключи, иначе сервер отбросит
+// легитимный следующий прирост как повтор.
+func TestPostBatch_DistinctSendsGetDistinctKeys(t *testing.T) {
+	var mu sync.Mutex
+	var keys []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		keys = append(keys, r.Header.Get(models.IdempotencyKeyHeader))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	delta := int64(1)
+	batch := []models.Metrics{{ID: "PollCount", MType: models.Counter, Delta: &delta}}
+	for range 2 {
+		if err := postBatch(srv.URL+"/updates/", batch); err != nil {
+			t.Fatalf("postBatch() err = %v", err)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if keys[0] == keys[1] {
+		t.Errorf("both sends used key %q, want distinct keys", keys[0])
 	}
 }

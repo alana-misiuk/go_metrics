@@ -184,13 +184,39 @@ func (s *PgStorage) GetAllCounters(ctx context.Context) (map[string]int64, error
 	return result, nil
 }
 
-func (s *PgStorage) UpdateBatch(ctx context.Context, metrics []models.Metrics) error {
+// claimBatch регистрирует ключ отправки в той же транзакции, что и сами
+// метрики. Возвращает false, если батч с этим ключом уже применён.
+func claimBatch(ctx context.Context, tx *sql.Tx, key string) (bool, error) {
+	if key == "" {
+		return true, nil
+	}
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO processed_batches (key) VALUES ($1) ON CONFLICT (key) DO NOTHING`, key)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
+func (s *PgStorage) UpdateBatch(ctx context.Context, key string, metrics []models.Metrics) error {
 	return retryOnConnErr(ctx, func() error {
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("begin tx: %w", err)
 		}
 		defer tx.Rollback()
+
+		fresh, err := claimBatch(ctx, tx, key)
+		if err != nil {
+			return fmt.Errorf("claim batch: %w", err)
+		}
+		if !fresh {
+			return nil
+		}
 
 		gaugeStmt, err := tx.PrepareContext(ctx,
 			`INSERT INTO gauges (name, value) VALUES ($1, $2)
