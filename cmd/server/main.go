@@ -21,7 +21,36 @@ import (
 	"go.uber.org/zap"
 )
 
-const shutdownTimeout = 10 * time.Second
+const (
+	shutdownTimeout = 10 * time.Second
+
+	dbPingTimeout  = 5 * time.Second
+	dbMaxOpenConns = 10
+	dbMaxIdleConns = 5
+	dbConnLifetime = 30 * time.Minute
+	dbConnIdleTime = 5 * time.Minute
+)
+
+func openDB(ctx context.Context, dsn string) (*sql.DB, error) {
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+
+	db.SetMaxOpenConns(dbMaxOpenConns)
+	db.SetMaxIdleConns(dbMaxIdleConns)
+	db.SetConnMaxLifetime(dbConnLifetime)
+	db.SetConnMaxIdleTime(dbConnIdleTime)
+
+	pingCtx, cancel := context.WithTimeout(ctx, dbPingTimeout)
+	defer cancel()
+	if err := db.PingContext(pingCtx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("ping database: %w", err)
+	}
+
+	return db, nil
+}
 
 func main() {
 	cfg, err := config.ParseServer(os.Args[1:])
@@ -44,14 +73,11 @@ func main() {
 
 	var db *sql.DB
 	if cfg.DatabaseDSN != "" {
-		db, err = sql.Open("pgx", cfg.DatabaseDSN)
+		db, err = openDB(ctx, cfg.DatabaseDSN)
 		if err != nil {
-			log.Fatal("open database", zap.Error(err))
+			log.Fatal("database", zap.Error(err))
 		}
 		defer db.Close()
-		if err = db.PingContext(ctx); err != nil {
-			log.Fatal("ping database", zap.Error(err))
-		}
 		log.Info("connected to database")
 	}
 
