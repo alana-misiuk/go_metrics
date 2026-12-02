@@ -3,8 +3,6 @@ package agent
 import (
 	"bytes"
 	"compress/gzip"
-	crand "crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +15,8 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type statusError struct {
@@ -45,8 +45,15 @@ func isRetriable(err error) bool {
 	return errors.As(err, &netErr)
 }
 
+type Batch struct {
+	ID        string
+	Metrics   []models.Metrics
+	PollCount int64
+}
+
 type AgentStats struct {
 	mu            sync.Mutex
+	pendingBatch  *Batch
 	Alloc         float64
 	BuckHashSys   float64
 	Frees         float64
@@ -116,8 +123,7 @@ func CollectMetrics(stats *AgentStats) {
 	stats.RandomValue = rand.Float64()
 }
 
-func SendMetrics(stats *AgentStats, cfg config.SenderConfig) error {
-	stats.mu.Lock()
+func createBatch(stats *AgentStats) *Batch {
 	gauges := map[string]float64{
 		"Alloc":         stats.Alloc,
 		"BuckHashSys":   stats.BuckHashSys,
@@ -149,14 +155,29 @@ func SendMetrics(stats *AgentStats, cfg config.SenderConfig) error {
 		"RandomValue":   stats.RandomValue,
 	}
 	pollCount := stats.PollCount
-	stats.mu.Unlock()
 
-	batch := make([]models.Metrics, 0, len(gauges)+1)
+	metrics := make([]models.Metrics, 0, len(gauges)+1)
 	for name, value := range gauges {
 		v := value
-		batch = append(batch, models.Metrics{ID: name, MType: models.Gauge, Value: &v})
+		metrics = append(metrics, models.Metrics{ID: name, MType: models.Gauge, Value: &v})
 	}
-	batch = append(batch, models.Metrics{ID: "PollCount", MType: models.Counter, Delta: &pollCount})
+	delta := pollCount
+	metrics = append(metrics, models.Metrics{ID: "PollCount", MType: models.Counter, Delta: &delta})
+
+	return &Batch{
+		ID:        uuid.NewString(),
+		Metrics:   metrics,
+		PollCount: pollCount,
+	}
+}
+
+func SendMetrics(stats *AgentStats, cfg config.SenderConfig) error {
+	stats.mu.Lock()
+	if stats.pendingBatch == nil {
+		stats.pendingBatch = createBatch(stats)
+	}
+	batch := stats.pendingBatch
+	stats.mu.Unlock()
 
 	url := fmt.Sprintf("http://%s/updates/", cfg.Addr)
 	if err := postBatch(url, batch); err != nil {
@@ -164,7 +185,8 @@ func SendMetrics(stats *AgentStats, cfg config.SenderConfig) error {
 	}
 
 	stats.mu.Lock()
-	stats.PollCount -= pollCount
+	stats.PollCount -= batch.PollCount
+	stats.pendingBatch = nil
 	stats.mu.Unlock()
 	return nil
 }
@@ -172,20 +194,10 @@ func SendMetrics(stats *AgentStats, cfg config.SenderConfig) error {
 var retryIntervals = []time.Duration{1 * time.Second, 3 * time.Second, 5 * time.Second}
 var httpClient = &http.Client{Timeout: 5 * time.Second}
 
-func newBatchKey() string {
-	var b [16]byte
-	crand.Read(b[:])
-	return hex.EncodeToString(b[:])
-}
-
-func postBatch(url string, metrics []models.Metrics) error {
-	if len(metrics) == 0 {
+func postBatch(url string, batch *Batch) error {
+	if len(batch.Metrics) == 0 {
 		return nil
 	}
-
-	// Ключ один на все попытки: если сервер уже применил батч, а ответ
-	// потерялся, повтор придёт с тем же ключом и не удвоит PollCount.
-	key := newBatchKey()
 
 	var lastErr error
 	for attempt := 0; attempt <= len(retryIntervals); attempt++ {
@@ -195,7 +207,7 @@ func postBatch(url string, metrics []models.Metrics) error {
 			}
 			time.Sleep(retryIntervals[attempt-1])
 		}
-		lastErr = doPostBatch(url, key, metrics)
+		lastErr = doPostBatch(url, batch.ID, batch.Metrics)
 		if lastErr == nil {
 			return nil
 		}
