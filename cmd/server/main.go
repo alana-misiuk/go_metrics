@@ -21,6 +21,8 @@ import (
 	"go.uber.org/zap"
 )
 
+const shutdownTimeout = 10 * time.Second
+
 func main() {
 	cfg, err := config.ParseServer(os.Args[1:])
 	if err != nil {
@@ -105,15 +107,45 @@ func main() {
 		}()
 	}
 
-	if fs != nil {
-		go func() {
-			<-ctx.Done()
-			if err := fs.Save(context.Background()); err != nil {
-				log.Error("save on shutdown", zap.Error(err))
-			}
-			os.Exit(0)
-		}()
+	srv := &http.Server{Addr: cfg.Addr, Handler: r}
+
+	shutdownErr := make(chan error, 1)
+	go func() {
+		<-ctx.Done()
+		log.Info("shutdown started")
+		stop()
+
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		err := srv.Shutdown(shutdownCtx)
+		if err != nil {
+			_ = srv.Close()
+		}
+		shutdownErr <- err
+	}()
+
+	exitCode := 0
+
+	log.Info("server started", zap.String("addr", cfg.Addr))
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		log.Error("listen and serve", zap.Error(err))
+		exitCode = 1
+	} else if err := <-shutdownErr; err != nil {
+		log.Error("graceful shutdown", zap.Error(err))
+		exitCode = 1
 	}
 
-	log.Fatal("server stopped", zap.Error(http.ListenAndServe(cfg.Addr, r)))
+	if fs != nil {
+		if err := fs.Save(context.Background()); err != nil {
+			log.Error("save on shutdown", zap.Error(err))
+			exitCode = 1
+		}
+	}
+
+	log.Info("server stopped")
+	if db != nil {
+		_ = db.Close()
+	}
+	_ = log.Sync()
+	os.Exit(exitCode)
 }

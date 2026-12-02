@@ -6,9 +6,11 @@ import (
 	models "go_metrics/internal/model"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 type FileStorage struct {
+	mu   sync.Mutex
 	path string
 	mem  *MemStorage
 }
@@ -23,15 +25,11 @@ func NewFileStorage(ctx context.Context, path string, mem *MemStorage, restore b
 	return fs, nil
 }
 
-func (f *FileStorage) Save(ctx context.Context) error {
-	gauges, err := f.mem.GetAllGauges(ctx)
-	if err != nil {
-		return err
-	}
-	counters, err := f.mem.GetAllCounters(ctx)
-	if err != nil {
-		return err
-	}
+func (f *FileStorage) Save(_ context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	gauges, counters := f.mem.Snapshot()
 
 	metrics := make([]models.Metrics, 0, len(gauges)+len(counters))
 	for name, value := range gauges {

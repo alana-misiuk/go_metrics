@@ -116,7 +116,7 @@ func CollectMetrics(stats *AgentStats) {
 	stats.RandomValue = rand.Float64()
 }
 
-func SendMetrics(stats *AgentStats, cfg config.SenderConfig) {
+func SendMetrics(stats *AgentStats, cfg config.SenderConfig) error {
 	stats.mu.Lock()
 	gauges := map[string]float64{
 		"Alloc":         stats.Alloc,
@@ -160,15 +160,17 @@ func SendMetrics(stats *AgentStats, cfg config.SenderConfig) {
 
 	url := fmt.Sprintf("http://%s/updates/", cfg.Addr)
 	if err := postBatch(url, batch); err != nil {
-		return
+		return fmt.Errorf("send batch to %s: %w", url, err)
 	}
 
 	stats.mu.Lock()
 	stats.PollCount -= pollCount
 	stats.mu.Unlock()
+	return nil
 }
 
 var retryIntervals = []time.Duration{1 * time.Second, 3 * time.Second, 5 * time.Second}
+var httpClient = &http.Client{Timeout: 5 * time.Second}
 
 func newBatchKey() string {
 	var b [16]byte
@@ -225,7 +227,7 @@ func doPostBatch(url, key string, metrics []models.Metrics) error {
 	req.Header.Set("Content-Encoding", "gzip")
 	req.Header.Set("Accept-Encoding", "gzip")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
 	}

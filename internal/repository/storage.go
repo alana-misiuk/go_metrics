@@ -82,6 +82,12 @@ func (s *MemStorage) GetCounter(_ context.Context, name string) (int64, error) {
 	return value, nil
 }
 
+func (s *MemStorage) Snapshot() (map[string]float64, map[string]int64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return maps.Clone(s.gauges), maps.Clone(s.counters)
+}
+
 func (s *MemStorage) GetAllGauges(_ context.Context) (map[string]float64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

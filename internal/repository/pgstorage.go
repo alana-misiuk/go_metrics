@@ -3,11 +3,15 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
 	"errors"
 	"fmt"
 	models "go_metrics/internal/model"
+	"io"
+	"net"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/golang-migrate/migrate/v4"
@@ -22,11 +26,34 @@ var migrationsFS embed.FS
 var pgRetryIntervals = []time.Duration{1 * time.Second, 3 * time.Second, 5 * time.Second}
 
 func isConnectionException(err error) bool {
+	if err == nil {
+		return false
+	}
+
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "08") {
+	if errors.As(err, &pgErr) {
+		return strings.HasPrefix(pgErr.Code, "08")
+	}
+
+	var parseErr *pgconn.ParseConfigError
+	if errors.As(err, &parseErr) {
+		return false
+	}
+
+	var connErr *pgconn.ConnectError
+	if errors.As(err, &connErr) {
 		return true
 	}
-	return false
+	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, syscall.ENETUNREACH) {
+		return true
+	}
+
+	var netErr net.Error
+	return errors.As(err, &netErr)
 }
 
 func retryOnConnErr(ctx context.Context, fn func() error) error {
