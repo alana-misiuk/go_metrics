@@ -1,30 +1,35 @@
 package repository
 
 import (
+	"context"
 	"encoding/json"
 	models "go_metrics/internal/model"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 type FileStorage struct {
+	mu   sync.Mutex
 	path string
 	mem  *MemStorage
 }
 
-func NewFileStorage(path string, mem *MemStorage, restore bool) (*FileStorage, error) {
+func NewFileStorage(ctx context.Context, path string, mem *MemStorage, restore bool) (*FileStorage, error) {
 	fs := &FileStorage{path: path, mem: mem}
 	if restore {
-		if err := fs.restore(); err != nil {
+		if err := fs.restore(ctx); err != nil {
 			return nil, err
 		}
 	}
 	return fs, nil
 }
 
-func (f *FileStorage) Save() error {
-	gauges := f.mem.GetAllGauges()
-	counters := f.mem.GetAllCounters()
+func (f *FileStorage) Save(_ context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	gauges, counters := f.mem.Snapshot()
 
 	metrics := make([]models.Metrics, 0, len(gauges)+len(counters))
 	for name, value := range gauges {
@@ -58,7 +63,7 @@ func (f *FileStorage) Save() error {
 	return os.Rename(tmpName, f.path)
 }
 
-func (f *FileStorage) restore() error {
+func (f *FileStorage) restore(ctx context.Context) error {
 	data, err := os.ReadFile(f.path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -76,11 +81,11 @@ func (f *FileStorage) restore() error {
 		switch m.MType {
 		case models.Gauge:
 			if m.Value != nil {
-				f.mem.UpdateGauge(m.ID, *m.Value)
+				f.mem.UpdateGauge(ctx, m.ID, *m.Value)
 			}
 		case models.Counter:
 			if m.Delta != nil {
-				f.mem.UpdateCounter(m.ID, *m.Delta)
+				f.mem.UpdateCounter(ctx, m.ID, *m.Delta)
 			}
 		}
 	}

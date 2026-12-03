@@ -1,14 +1,16 @@
 package repository
 
+import "context"
+
 import "testing"
 
 func TestUpdateCounter_Accumulates(t *testing.T) {
 	s := NewMemStorage()
 
-	s.UpdateCounter("hits", 5)
-	s.UpdateCounter("hits", 3)
+	s.UpdateCounter(context.Background(), "hits", 5)
+	s.UpdateCounter(context.Background(), "hits", 3)
 
-	value, err := s.GetCounter("hits")
+	value, err := s.GetCounter(context.Background(), "hits")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -20,10 +22,10 @@ func TestUpdateCounter_Accumulates(t *testing.T) {
 func TestUpdateGauge_Replaces(t *testing.T) {
 	s := NewMemStorage()
 
-	s.UpdateGauge("cpu", 1.0)
-	s.UpdateGauge("cpu", 2.0)
+	s.UpdateGauge(context.Background(), "cpu", 1.0)
+	s.UpdateGauge(context.Background(), "cpu", 2.0)
 
-	value, err := s.GetGauge("cpu")
+	value, err := s.GetGauge(context.Background(), "cpu")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -35,7 +37,7 @@ func TestUpdateGauge_Replaces(t *testing.T) {
 func TestGetGauge_NotFound(t *testing.T) {
 	s := NewMemStorage()
 
-	_, err := s.GetGauge("nonexistent")
+	_, err := s.GetGauge(context.Background(), "nonexistent")
 	if err == nil {
 		t.Error("expected error for missing metric, got nil")
 	}

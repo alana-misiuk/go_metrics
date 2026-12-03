@@ -4,18 +4,56 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go_metrics/internal/config"
 	models "go_metrics/internal/model"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"runtime"
 	"sync"
+	"time"
+
+	"github.com/google/uuid"
 )
+
+type statusError struct {
+	code int
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("unexpected status %d", e.code)
+}
+
+func isRetriable(err error) bool {
+	var se *statusError
+	if errors.As(err, &se) {
+		switch se.code {
+		case http.StatusTooManyRequests,
+			http.StatusBadGateway,
+			http.StatusServiceUnavailable,
+			http.StatusGatewayTimeout:
+			return true
+		default:
+			return false
+		}
+	}
+
+	var netErr net.Error
+	return errors.As(err, &netErr)
+}
+
+type Batch struct {
+	ID        string
+	Metrics   []models.Metrics
+	PollCount int64
+}
 
 type AgentStats struct {
 	mu            sync.Mutex
+	pendingBatch  *Batch
 	Alloc         float64
 	BuckHashSys   float64
 	Frees         float64
@@ -85,8 +123,7 @@ func CollectMetrics(stats *AgentStats) {
 	stats.RandomValue = rand.Float64()
 }
 
-func SendMetrics(stats *AgentStats, cfg config.SenderConfig) {
-	stats.mu.Lock()
+func createBatch(stats *AgentStats) *Batch {
 	gauges := map[string]float64{
 		"Alloc":         stats.Alloc,
 		"BuckHashSys":   stats.BuckHashSys,
@@ -118,25 +155,68 @@ func SendMetrics(stats *AgentStats, cfg config.SenderConfig) {
 		"RandomValue":   stats.RandomValue,
 	}
 	pollCount := stats.PollCount
+
+	metrics := make([]models.Metrics, 0, len(gauges)+1)
+	for name, value := range gauges {
+		v := value
+		metrics = append(metrics, models.Metrics{ID: name, MType: models.Gauge, Value: &v})
+	}
+	delta := pollCount
+	metrics = append(metrics, models.Metrics{ID: "PollCount", MType: models.Counter, Delta: &delta})
+
+	return &Batch{
+		ID:        uuid.NewString(),
+		Metrics:   metrics,
+		PollCount: pollCount,
+	}
+}
+
+func SendMetrics(stats *AgentStats, cfg config.SenderConfig) error {
+	stats.mu.Lock()
+	if stats.pendingBatch == nil {
+		stats.pendingBatch = createBatch(stats)
+	}
+	batch := stats.pendingBatch
 	stats.mu.Unlock()
 
-	url := fmt.Sprintf("http://%s/update", cfg.Addr)
-
-	for name, value := range gauges {
-		_ = post(url, models.Metrics{ID: name, MType: models.Gauge, Value: &value})
-	}
-
-	if err := post(url, models.Metrics{ID: "PollCount", MType: models.Counter, Delta: &pollCount}); err != nil {
-		return
+	url := fmt.Sprintf("http://%s/updates/", cfg.Addr)
+	if err := postBatch(url, batch); err != nil {
+		return fmt.Errorf("send batch to %s: %w", url, err)
 	}
 
 	stats.mu.Lock()
-	stats.PollCount -= pollCount
+	stats.PollCount -= batch.PollCount
+	stats.pendingBatch = nil
 	stats.mu.Unlock()
+	return nil
 }
 
-func post(url string, m models.Metrics) error {
-	data, err := json.Marshal(m)
+var retryIntervals = []time.Duration{1 * time.Second, 3 * time.Second, 5 * time.Second}
+var httpClient = &http.Client{Timeout: 5 * time.Second}
+
+func postBatch(url string, batch *Batch) error {
+	if len(batch.Metrics) == 0 {
+		return nil
+	}
+
+	var lastErr error
+	for attempt := 0; attempt <= len(retryIntervals); attempt++ {
+		if attempt > 0 {
+			if !isRetriable(lastErr) {
+				return lastErr
+			}
+			time.Sleep(retryIntervals[attempt-1])
+		}
+		lastErr = doPostBatch(url, batch.ID, batch.Metrics)
+		if lastErr == nil {
+			return nil
+		}
+	}
+	return lastErr
+}
+
+func doPostBatch(url, key string, metrics []models.Metrics) error {
+	data, err := json.Marshal(metrics)
 	if err != nil {
 		return err
 	}
@@ -155,10 +235,11 @@ func post(url string, m models.Metrics) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(models.IdempotencyKeyHeader, key)
 	req.Header.Set("Content-Encoding", "gzip")
 	req.Header.Set("Accept-Encoding", "gzip")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -166,7 +247,7 @@ func post(url string, m models.Metrics) error {
 	_, _ = io.Copy(io.Discard, resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status %d for %s %s", resp.StatusCode, m.MType, m.ID)
+		return &statusError{code: resp.StatusCode}
 	}
 	return nil
 }
